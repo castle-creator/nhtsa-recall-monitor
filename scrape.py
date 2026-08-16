@@ -10,36 +10,57 @@ import json
 import re
 import time
 
-today = datetime.now()
-seven_days_ago = today - timedelta(days=21)
 
-start_date_str = seven_days_ago.strftime("%m/%d/%Y")
-end_date_str = today.strftime("%m/%d/%Y")
+def scrape_recalls():
+    today = datetime.now()
+    seven_days_ago = today - timedelta(days=21)
 
-dynamic_date_range = f"{start_date_str} - {end_date_str}"
-print(dynamic_date_range)
+    start_date_str = seven_days_ago.strftime("%m/%d/%Y")
+    end_date_str = today.strftime("%m/%d/%Y")
 
-options = Options()
+    dynamic_date_range = f"{start_date_str} - {end_date_str}"
+    print(dynamic_date_range)
 
-# NOTE: Uncomment this line later, when it's all working
-# options.add_argument("--headless=new")
+    options = Options()
 
-options.add_argument("--start-maximized")
+    # NOTE: Uncomment this line later, when it's all working
+    # options.add_argument("--headless=new")
 
-driver = webdriver.Chrome(options=options)
+    options.add_argument("--start-maximized")
 
-try:
-    driver.get("https://www.nhtsa.gov/search-safety-issues")
+    driver = webdriver.Chrome(options=options)
 
-    print(driver.title)
-    print(driver.current_url)
+    try:
+        driver.get("https://www.nhtsa.gov/search-safety-issues")
 
-    # NOTE: Does this go here?
-    #       Yes, it can. All good
-    wait = WebDriverWait(driver, 10)
+        print(driver.title)
+        print(driver.current_url)
 
-    # NOTE: Store selectors separately later
+        # NOTE: Does this go here?
+        #       Yes, it can. All good
+        wait = WebDriverWait(driver, 10)
 
+        # NOTE: Store selectors separately later
+
+        set_search(driver, wait, dynamic_date_range)
+
+        all_recall_data = []
+
+        all_recall_data, next_page = get_recall_data(driver, wait, all_recall_data)
+
+        while next_page:
+            print("\n\nFound a new page. Getting to it\n\n")
+            load_next_page(driver, wait)
+            all_recall_data, next_page = get_recall_data(driver, wait, all_recall_data)
+        
+        with open("recalls_database.json", "w", encoding="utf-8") as f:
+            json.dump(all_recall_data, f, indent=4, ensure_ascii=False)
+
+    finally:
+        driver.quit()
+
+
+def set_search(driver, wait, dynamic_date_range):
     # Old recall element to check staleness
     old_first = wait.until(
         EC.presence_of_element_located(
@@ -99,13 +120,15 @@ try:
     wait.until(EC.staleness_of(old_first))
     print("Element is stale now. Proceeding")
 
+    return
+
+def get_recall_data(driver, wait, all_recall_data):
     recall_list = wait.until(
         EC.visibility_of_all_elements_located(
             (By.CSS_SELECTOR, "button.nhtsa-issue-heading")
         )
     )
 
-    all_recall_data = []
     current_recall = {}
 
     for recall in recall_list:
@@ -210,12 +233,38 @@ try:
         all_recall_data.append(current_recall)
         current_recall = {}
 
-    with open("recalls_database.json", "w", encoding="utf-8") as f:
-        json.dump(all_recall_data, f, indent=4, ensure_ascii=False)
+    next_arrow = wait.until(
+        EC.visibility_of_element_located(
+            (By.CSS_SELECTOR, "button.link-arrow")
+        )
+    )
 
-finally:
-    driver.quit()
+    if next_arrow.is_enabled():
+        next_page = True
+    else:
+        next_page = False
+
+    return all_recall_data, next_page
+
+def load_next_page(driver, wait):
+    old_first = wait.until(
+        EC.presence_of_element_located(
+            (By.CSS_SELECTOR, "button.nhtsa-issue-heading")
+        )
+    )
+
+    next_arrow = wait.until(
+        EC.element_to_be_clickable(
+            (By.CSS_SELECTOR, "button.link-arrow")
+        )
+    )
+
+    next_arrow.click()
+
+    wait.until(EC.staleness_of(old_first))
+
+    return
 
 
-def get_recall_data(wait):
-    pass
+if __name__ == "__main__":
+    scrape_recalls()
