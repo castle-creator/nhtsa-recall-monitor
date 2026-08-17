@@ -1,2 +1,3 @@
 nhtsaenv/
+__pycache__/
 recalls_database.json
