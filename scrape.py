@@ -16,10 +16,10 @@ def scrape_recalls(start_date=None, end_date=None):
 
     if start_date is None and end_date is None:
         end_date = datetime.now()
-        start_date = end_date - timedelta(days=7)
+        start_date = end_date - timedelta(days=6)
 
     elif start_date is None and end_date is not None:
-        start_date = end_date - timedelta(days=7)
+        start_date = end_date - timedelta(days=6)
 
     elif start_date is not None and end_date is None:
         end_date = datetime.now()
@@ -158,10 +158,17 @@ def get_recall_data(driver, wait, all_recall_data):
 
         # Getting the campaign number
         data_bs_target = recall.get_attribute("data-bs-target")
-        campaign_number_match = re.search(r"[A-Z0-9]+", data_bs_target)
+
+        if not data_bs_target:
+            print("Recall has no data-bs-target attribute. Skipping.")
+            continue
+
+        campaign_number_match = re.search(
+            r"safety-issue-([A-Z0-9]+)-recalls", data_bs_target
+        )
 
         if campaign_number_match is not None:
-            campaign_number = campaign_number_match.group()
+            campaign_number = campaign_number_match.group(1)
             print(f"Campaign number: {campaign_number}")
 
         else:
@@ -285,21 +292,22 @@ def check_split_date(
 
     if res_num_match is not None:
         search_res_num = int(res_num_match.group())
-    else:
-        # NOTE: Is there a better way to handle this?
-        print(f"Error: Could not find the number of search results"
-              f"for date range {date_range}")
-        return
+    elif res_num_match is None:
+        raise RuntimeError(
+            f"Could not determine number of search results "
+            f"for date range {date_range}. "
+            f"Received text: {results_text!r}"
+        )
 
     print(f"Found {search_res_num} search results for {date_range}")
 
-    if search_res_num <= 50 and search_res_num > 0:
+    if 0 < search_res_num <= MAX_RESULTS:
         all_recall_data = get_recall_data(driver, wait, all_recall_data)
-        
         return all_recall_data
 
     elif search_res_num <= 0:
         print(f"Found 0 search results for date range: {date_range}")
+        return all_recall_data
 
     elif (search_res_num > MAX_RESULTS
           and start_date.date() == end_date.date()):
