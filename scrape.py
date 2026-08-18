@@ -8,26 +8,24 @@ from selenium.webdriver.support import expected_conditions as EC
 
 import json
 import re
-import time
 
+
+MAX_RESULTS = 50
 
 def scrape_recalls(start_date=None, end_date=None):
 
     if start_date is None and end_date is None:
         end_date = datetime.now()
-        start_date = end_date - timedelta(days=21)
+        start_date = end_date - timedelta(days=7)
+
     elif start_date is None and end_date is not None:
-        start_date = end_date - timedelta(days=21)
+        start_date = end_date - timedelta(days=7)
+
     elif start_date is not None and end_date is None:
         end_date = datetime.now()
-    # elif start_date is not None and end_date is not None:
-    #     start_date = datetime(start_date)
-    #     end_date = datetime(end_date)
 
-    start_date_str = start_date.strftime("%m/%d/%Y")
-    end_date_str = end_date.strftime("%m/%d/%Y")
+    dynamic_date_range = format_date_range(start_date, end_date)
 
-    dynamic_date_range = f"{start_date_str} - {end_date_str}"
     print(dynamic_date_range)
 
     options = Options()
@@ -45,13 +43,16 @@ def scrape_recalls(start_date=None, end_date=None):
         print(driver.title)
         print(driver.current_url)
 
-        # NOTE: Does this go here?
-        #       Yes, it can. All good
         wait = WebDriverWait(driver, 10)
 
         # NOTE: Store selectors separately later
 
-        set_search(driver, wait, dynamic_date_range, set_product_type=True)
+        set_search(
+            driver,
+            wait,
+            dynamic_date_range,
+            set_product_type=True
+        )
 
         all_recall_data = []
 
@@ -62,13 +63,6 @@ def scrape_recalls(start_date=None, end_date=None):
             start_date,
             end_date
         )
-
-        # all_recall_data, next_page = get_recall_data(driver, wait, all_recall_data)
-
-        # while next_page:
-        #     print("\n\nFound a new page. Getting to it\n\n")
-        #     load_next_page(driver, wait)
-        #     all_recall_data, next_page = get_recall_data(driver, wait, all_recall_data)
         
         with open("recalls_database.json", "w", encoding="utf-8") as f:
             json.dump(all_recall_data, f, indent=4, ensure_ascii=False)
@@ -77,12 +71,18 @@ def scrape_recalls(start_date=None, end_date=None):
         driver.quit()
 
 
-def set_search(driver, wait, dynamic_date_range, set_product_type=False):
+def set_search(
+        driver,
+        wait,
+        dynamic_date_range,
+        set_product_type=False
+    ):
 
-    print(f"Setting date range {dynamic_date_range}")
+    print(f"Setting date range to {dynamic_date_range}")
 
     if set_product_type:
         # Old recall element to check staleness
+        # after product type has been set.
         old_first = wait.until(
             EC.presence_of_element_located(
                 (By.CSS_SELECTOR, "button.nhtsa-issue-heading")
@@ -101,7 +101,7 @@ def set_search(driver, wait, dynamic_date_range, set_product_type=False):
 
         wait.until(EC.staleness_of(old_first))
 
-    # Old recall element to check staleness
+    # Old recall element to check staleness after the date range has been set.
     old_first = wait.until(
         EC.presence_of_element_located(
             (By.CSS_SELECTOR, "button.nhtsa-issue-heading")
@@ -164,6 +164,11 @@ def get_recall_data(driver, wait, all_recall_data):
             campaign_number = campaign_number_match.group()
             print(f"Campaign number: {campaign_number}")
 
+        else:
+            print(f"Could not find a numeric match for campaign number "
+                  f"in {data_bs_target}. Skipping.")
+            continue
+
         current_recall["campaign_number"] = campaign_number
 
         # Getting the date
@@ -175,7 +180,7 @@ def get_recall_data(driver, wait, all_recall_data):
 
         cont_div_selector = f"div#safety-issue-{campaign_number}-recalls"
 
-        current_recall["date"] = report_date
+        current_recall["report date"] = report_date
 
         # Getting the manufacturer
         container_div = driver.find_element(
@@ -256,44 +261,16 @@ def get_recall_data(driver, wait, all_recall_data):
         all_recall_data.append(current_recall)
         current_recall = {}
 
-    next_arrow = wait.until(
-        EC.visibility_of_element_located(
-            (By.CSS_SELECTOR, "button.link-arrow")
-        )
-    )
+    return all_recall_data
 
-    if next_arrow.is_enabled():
-        next_page = True
-    else:
-        next_page = False
 
-    return all_recall_data, next_page
-
-def load_next_page(driver, wait):
-    old_first = wait.until(
-        EC.presence_of_element_located(
-            (By.CSS_SELECTOR, "button.nhtsa-issue-heading")
-        )
-    )
-
-    next_arrow = wait.until(
-        EC.element_to_be_clickable(
-            (By.CSS_SELECTOR, "button.link-arrow")
-        )
-    )
-
-    next_arrow.click()
-
-    wait.until(EC.staleness_of(old_first))
-
-    return
-
-def check_split_date(driver, wait, all_recall_data, start_date, end_date):
-    results_container = wait.until(
-        EC.visibility_of_element_located(
-            (By.CSS_SELECTOR, "div.safety-issue-search.max-width.mx-auto")
-        )
-    )
+def check_split_date(
+        driver,
+        wait,
+        all_recall_data,
+        start_date,
+        end_date
+    ):
 
     results_num_container = wait.until(
         EC.presence_of_element_located(
@@ -304,32 +281,46 @@ def check_split_date(driver, wait, all_recall_data, start_date, end_date):
     results_text = results_num_container.get_attribute("innerText")
     res_num_match = re.search(r"\d+", results_text)
 
+    date_range = format_date_range(start_date, end_date)
+
     if res_num_match is not None:
         search_res_num = int(res_num_match.group())
     else:
-        pass
+        # NOTE: Is there a better way to handle this?
+        print(f"Error: Could not find the number of search results"
+              f"for date range {date_range}")
+        return
 
-    print(search_res_num)
+    print(f"Found {search_res_num} search results for {date_range}")
 
-    if search_res_num <= 50:
-        all_recall_data, next_page = get_recall_data(driver, wait, all_recall_data)
+    if search_res_num <= 50 and search_res_num > 0:
+        all_recall_data = get_recall_data(driver, wait, all_recall_data)
+        
         return all_recall_data
+
+    elif search_res_num <= 0:
+        print(f"Found 0 search results for date range: {date_range}")
+
+    elif (search_res_num > MAX_RESULTS
+          and start_date.date() == end_date.date()):
+        
+        raise RuntimeError(
+            f"{search_res_num} recalls found on a signle day; "
+            "date range cannot be split further."
+        )
+    
     else:
         total_days = (end_date - start_date).days + 1
         left_size = total_days // 2
         left_end = start_date + timedelta(days=left_size - 1)
-        left_end_str = left_end.strftime("%m/%d/%Y")
         right_start = left_end + timedelta(days=1)
-        right_start_str = right_start.strftime("%m/%d/%Y")
 
-        start_date_str = start_date.strftime("%m/%d/%Y")
-        end_date_str = end_date.strftime("%m/%d/%Y")
+        left_date_range = format_date_range(start_date, left_end)
 
         print(f"First: {start_date} - {left_end}")
         print(f"Second: {right_start} - {end_date}")
 
-        set_search(driver, wait, f"{start_date_str} - {left_end_str}")
-
+        set_search(driver, wait, left_date_range)
         print("Left range search set")
 
         all_recall_data = check_split_date(
@@ -340,8 +331,8 @@ def check_split_date(driver, wait, all_recall_data, start_date, end_date):
             left_end
         )
 
-        set_search(driver, wait, f"{right_start_str} - {end_date_str}")
-
+        right_date_range = format_date_range(right_start, end_date)
+        set_search(driver, wait, right_date_range)
         print("Right range search set")
 
         all_recall_data = check_split_date(
@@ -354,6 +345,11 @@ def check_split_date(driver, wait, all_recall_data, start_date, end_date):
 
         return all_recall_data
 
+def format_date_range(start_date, end_date):
+    start_date_str = start_date.strftime("%m/%d/%Y")
+    end_date_str = end_date.strftime("%m/%d/%Y")
+
+    return f"{start_date_str} - {end_date_str}"
 
 if __name__ == "__main__":
     scrape_recalls()
