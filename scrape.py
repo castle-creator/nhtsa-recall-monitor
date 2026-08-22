@@ -1,5 +1,8 @@
 from datetime import datetime, timedelta
 
+from openpyxl.styles import Font, PatternFill, Alignment
+from openpyxl.utils import get_column_letter
+
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
 from selenium.webdriver.common.by import By
@@ -7,6 +10,7 @@ from selenium.webdriver.support.ui import Select, WebDriverWait
 from selenium.webdriver.support import expected_conditions as EC
 
 import json
+import openpyxl
 import re
 
 
@@ -63,6 +67,8 @@ def scrape_recalls(start_date=None, end_date=None):
             start_date,
             end_date
         )
+
+        write_xlsx(all_recall_data, "nhtsa_recall_report.xlsx")
         
         with open("recalls_database.json", "w", encoding="utf-8") as f:
             json.dump(all_recall_data, f, indent=4, ensure_ascii=False)
@@ -359,5 +365,100 @@ def format_date_range(start_date, end_date):
 
     return f"{start_date_str} - {end_date_str}"
 
-if __name__ == "__main__":
-    scrape_recalls()
+
+def write_xlsx(all_recall_data, output_path):
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Recall data"
+
+    headers = [
+        "Campaign number",
+        "Report date",
+        "Manufacturer",
+        "Associated products",
+        "Components",
+        "Summary",
+        "Remedy",
+        "Detail URL",
+    ]
+
+    ws.append(headers)
+
+    # Iterate over the recalls
+    for i, recall in enumerate(all_recall_data):
+
+        # Iterate over each data field in the recall
+        for j, header in enumerate(recall.keys()):
+
+            # The associated products needs different handling
+            # to contain several
+            if header == "associated products":
+
+                product_line = ""
+
+                # Since it's a list of dicts, go over each dict
+                for product_data in recall[header]:
+
+                    # For each dict, get all the data in a single line
+                    for m, key in enumerate(product_data.keys()):
+                        if m < len(product_data.keys()) - 1:
+                            product_line += f"{product_data[key]} | "
+                        else:
+                            product_line += f"{product_data[key]}\n"
+
+                products_cell = ws.cell(
+                    row=i+2,
+                    column=j+1,
+                    value=product_line
+                )
+
+                products_cell.alignment = Alignment(
+                    wrap_text=True,
+                    vertical="top"
+                )
+
+            # The URL column has different formatting
+            elif header == "detail url":
+                url_cell = ws.cell(row=i+2, column=j+1,)
+                url_cell.hyperlink = recall[header]
+                url_cell.value = recall[header]
+                url_cell.font = Font(color="0563C1", underline="single")
+
+            else:
+                current_cell = ws.cell(
+                    row=i+2,
+                    column=j+1,
+                    value=recall[header]
+                )
+                
+                current_cell.alignment = Alignment(
+                    wrap_text=True,
+                    vertical="top"
+                )
+
+    # Formatting the headers
+    header_font = Font(size=13, bold=True, color="FFFFFF")
+    header_fill = PatternFill(
+        start_color="1F4E78",
+        end_color="1F4E78",
+        fill_type="solid"
+    )
+
+    for cell in ws[1]:
+        cell.font = header_font
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal="center")
+
+    ws.column_dimensions["A"].width = 30
+    ws.column_dimensions["B"].width = 25
+    ws.column_dimensions["C"].width = 40
+    ws.column_dimensions["D"].width = 60
+    ws.column_dimensions["E"].width = 50
+    ws.column_dimensions["F"].width = 80
+    ws.column_dimensions["G"].width = 80
+    ws.column_dimensions["H"].width = 50
+
+    ws.freeze_panes = "A2"
+    ws.auto_filter.ref = ws.dimensions
+                   
+    wb.save(output_path)
