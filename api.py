@@ -9,7 +9,14 @@ from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
 
 
+API_URL = "https://api.nhtsa.gov/safetyIssues/byDate"
+MAX_ATTEMPTS = 3
+RETRYABLE_STATUS_CODES = {429, 500, 502, 503, 504}
+
+
 def get_recalls_api(start_date=None, end_date=None):
+
+    validate_date_range(start_date, end_date)
 
     # Handle the dates first
     if start_date is None and end_date is None:
@@ -277,17 +284,19 @@ def request_recalls(start_date, end_date):
 
     all_requested_recalls = []
 
-    response = requests.get(
-        "https://api.nhtsa.gov/safetyIssues/byDate",
-        params=params,
-        timeout=30
-    )
+    response = get_with_retry(API_URL, params=params)
+    data = response.json()
+    expected_total = data["meta"]["pagination"]["total"]
 
-    response.raise_for_status()
+    # response = requests.get(
+    #     "https://api.nhtsa.gov/safetyIssues/byDate",
+    #     params=params,
+    #     timeout=30
+    # )
+
+    # response.raise_for_status()
 
     while True:
-        data = response.json()
-
         recalls = data["results"][0]["recalls"]
         all_requested_recalls.extend(recalls)
 
@@ -296,19 +305,48 @@ def request_recalls(start_date, end_date):
         if next_url is None:
             break
 
-        response = requests.get(next_url, timeout=30)
-        response.raise_for_status()
+        response = get_with_retry(next_url)
+        data = response.json()
+
+        # response = requests.get(next_url, timeout=30)
+        # response.raise_for_status()
+
+    # Validation for the total number of recalls
+    if expected_total != len(all_requested_recalls):
+        raise RuntimeError(
+            f"Something went wrong while receiving recalls. "
+            f"Expected {expected_total} "
+            f"but received {len(all_requested_recalls)}"
+        )
+
+    campaign_numbers = []
+
+    # Truthiness validation
+    for recall in all_requested_recalls:
+        campaign_number = recall.get("nhtsaCampaignNumber")
+
+        if not campaign_number:
+            raise RuntimeError(
+                "NHTSA returned a recall without a campaign number"
+            )
+
+        campaign_numbers.append(campaign_number)
+
+    # Duplicate validation
+    if len(campaign_numbers) != len(set(campaign_numbers)):
+        raise RuntimeError("NHTSA returned duplicate recalls")
+
 
     with open("recalls_database_api.json", "w", encoding="utf-8") as f:
         json.dump(all_requested_recalls, f, indent=4, ensure_ascii=False)
 
-    return all_requested_recalls, data["meta"]["pagination"]["total"]
+    return all_requested_recalls, expected_total
 
 
-def get_with_retry(url, params=None, max_attempts=3):
+def get_with_retry(url, params=None):
     delay = 1
 
-    for attempt in range(1, max_attempts + 1):
+    for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
             response = requests.get(
                 url,
@@ -317,15 +355,15 @@ def get_with_retry(url, params=None, max_attempts=3):
             )
 
         except (requests.Timeout, requests.ConnectionError):
-            if attempt == max_attempts:
+            if attempt == MAX_ATTEMPTS:
                 raise
 
             time.sleep(delay)
             delay *= 2
             continue
 
-        if response.status_code in {429, 500, 502, 503, 504}:
-            if attempt == max_attempts:
+        if response.status_code in RETRYABLE_STATUS_CODES:
+            if attempt == MAX_ATTEMPTS:
                 response.raise_for_status()
 
             time.sleep(delay)
@@ -352,25 +390,56 @@ def read_recall_history():
 def normalize_recall_data(all_recalls):
     normalized_recall_list = []
 
-    for recall in all_recalls:
-        current_normalized_recall = {
-            "campaign_number": recall["nhtsaCampaignNumber"],
-            "report_date": recall["reportReceivedDate"][:10],
-            "manufacturer": recall["manufacturer"],
-            "affected_units": recall["potentialNumberOfUnitsAffected"],
-            "components": recall["components"],
-            "associated_products": recall["associatedProducts"],
-            "summary": recall["summary"],
-            "consequence": recall["consequence"],
-            "remedy": recall["correctiveAction"],
-            "documents": recall["associatedDocuments"],
-            "detail_url": f"https://www.nhtsa.gov/?nhtsaId={recall["nhtsaCampaignNumber"]}",
-        }
+    try:
 
-        normalized_recall_list.append(current_normalized_recall)
+        for recall in all_recalls:
+            current_normalized_recall = {
+                "campaign_number": recall["nhtsaCampaignNumber"],
+                "report_date": recall["reportReceivedDate"][:10],
+                "manufacturer": recall["manufacturer"],
+                "affected_units": recall["potentialNumberOfUnitsAffected"],
+                "components": recall["components"],
+                "associated_products": recall["associatedProducts"],
+                "summary": recall["summary"],
+                "consequence": recall["consequence"],
+                "remedy": recall["correctiveAction"],
+                "documents": recall["associatedDocuments"],
+                "detail_url": f"https://www.nhtsa.gov/?nhtsaId={recall["nhtsaCampaignNumber"]}",
+            }
+
+            normalized_recall_list.append(current_normalized_recall)
+
+    except KeyError as exc:
+        raise RuntimeError(
+            f"NHTSA recall data is missing expected field: {exc}"
+        ) from exc
+
+    
+        # print(
+        #     "NHTSA API response did not contain "
+        #     "the expected pagination/recall data"
+        # )
 
     return normalized_recall_list
 
+
+def validate_date_range(start_date, end_date):
+
+    if not isinstance(start_date, (datetime, None)):
+        raise TypeError(
+            "start_date must be a datetime.datetime object or None"
+        )
+
+    if not isinstance(end_date, (datetime, None)):
+        raise TypeError(
+            "end_date must be a datetime.datetime object or None"
+        )
+
+    if end_date < start_date:
+        raise TypeError(
+            "end_date cannot be earlier than start_date"
+        )
+    
 
 def check_history(recall_history, requested_recalls):
     pass
