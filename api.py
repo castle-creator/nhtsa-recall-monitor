@@ -245,6 +245,7 @@ def write_xlsx(normalized_recalls, output_path):
     # This list of tuples keeps the headers and dict keys
     # in corresponding order for the cell writing loop
     fields = [
+        ("is_new", "New?"),
         ("campaign_number", "Campaign number"),
         ("report_date", "Report date"),
         ("manufacturer", "Manufacturer"),
@@ -256,7 +257,6 @@ def write_xlsx(normalized_recalls, output_path):
         ("remedy", "Remedy"),
         ("documents", "Documents"),
         ("detail_url", "Detail URL"),
-        ("is_new", "Is new"),
     ]
 
     ws.append([display_name for key, display_name in fields])
@@ -314,7 +314,7 @@ def write_xlsx(normalized_recalls, output_path):
             elif key == "detail_url":
                 url_cell = ws.cell(row=i, column=j)
                 url_cell.hyperlink = value
-                url_cell.value = value
+                url_cell.value = "Open recall"
                 url_cell.font = Font(color="0563C1", underline="single")
 
             elif key == "is_new":
@@ -330,6 +330,17 @@ def write_xlsx(normalized_recalls, output_path):
                     value=is_new_text
                 )
 
+                new_col_font = Font(bold=True)
+
+                new_col_fill = PatternFill(
+                    start_color="bfff00",
+                    end_color="bfff00",
+                    fill_type="solid",
+                )
+
+                current_cell.font = new_col_font
+                current_cell.fill = new_col_fill
+
             elif key == "components":
 
                 component_line = ""
@@ -343,6 +354,19 @@ def write_xlsx(normalized_recalls, output_path):
                     value=component_line
                 )
 
+                current_cell.alignment = Alignment(
+                    wrap_text=True,
+                    vertical="top"
+                )
+
+            elif key == "affected_units":
+                current_cell = ws.cell(
+                    row=i,
+                    column=j,
+                    value=value
+                )
+
+                current_cell.number_format = "#,##0"
                 current_cell.alignment = Alignment(
                     wrap_text=True,
                     vertical="top"
@@ -373,20 +397,21 @@ def write_xlsx(normalized_recalls, output_path):
         cell.fill = header_fill
         cell.alignment = Alignment(horizontal="center")
 
-    ws.column_dimensions["A"].width = 30
+    ws.column_dimensions["A"].width = 12
     ws.column_dimensions["B"].width = 25
-    ws.column_dimensions["C"].width = 40
-    ws.column_dimensions["D"].width = 25
-    ws.column_dimensions["E"].width = 35
-    ws.column_dimensions["F"].width = 100
-    ws.column_dimensions["G"].width = 100
-    ws.column_dimensions["H"].width = 80
-    ws.column_dimensions["I"].width = 80
-    ws.column_dimensions["J"].width = 35
-    ws.column_dimensions["K"].width = 50
-    ws.column_dimensions["L"].width = 50
+    ws.column_dimensions["C"].width = 18
+    ws.column_dimensions["D"].width = 30
+    ws.column_dimensions["E"].width = 22
+    ws.column_dimensions["F"].width = 24
+    ws.column_dimensions["G"].width = 60
+    ws.column_dimensions["H"].width = 45
+    ws.column_dimensions["I"].width = 38
+    ws.column_dimensions["J"].width = 45
+    ws.column_dimensions["K"].width = 28
+    ws.column_dimensions["L"].width = 16
+    
 
-    ws.freeze_panes = "A2"
+    ws.freeze_panes = "E2"
     ws.auto_filter.ref = ws.dimensions
                     
     wb.save(output_path)
