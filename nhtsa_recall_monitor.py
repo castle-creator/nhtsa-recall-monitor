@@ -28,6 +28,8 @@ def get_recalls_api(start_date=None, end_date=None):
     elif start_date is not None and end_date is None:
         end_date = datetime.now()
 
+    validate_date_range(start_date, end_date)
+
     start_date_str = start_date.strftime("%Y-%m-%d")
     end_date_str = end_date.strftime("%Y-%m-%d")
     
@@ -128,13 +130,7 @@ def request_recalls(start_date, end_date):
 
     response = get_with_retry(API_URL, params=params)
 
-    try:
-        data = response.json()
-
-    except requests.exceptions.JSONDecodeError as exc:
-        raise RuntimeError(
-            "NHTSA API returned a response that was not valid JSON"
-        ) from exc
+    data = get_response_json(response)
 
     try:
         expected_total = data["meta"]["pagination"]["total"]
@@ -163,7 +159,7 @@ def request_recalls(start_date, end_date):
             break
 
         response = get_with_retry(next_url)
-        data = response.json()
+        data = get_response_json(response)
 
     # Validation for the total number of recalls
     if expected_total != len(all_requested_recalls):
@@ -274,7 +270,7 @@ def write_xlsx(normalized_recalls, output_path):
                 product_line = ""
 
                 # Since it's a list of dicts, go over each dict
-                for m, product_data in enumerate(value):
+                for product_data in value:
 
                     product_line += (
                         f"{product_data["productMake"]} |"
@@ -316,30 +312,29 @@ def write_xlsx(normalized_recalls, output_path):
                 url_cell.hyperlink = value
                 url_cell.value = "Open recall"
                 url_cell.font = Font(color="0563C1", underline="single")
+                url_cell.alignment = Alignment(vertical="top")
 
             elif key == "is_new":
-                if value:
-                    is_new_text = "Yes"
-                    
-                else:    
-                    is_new_text = "No"
 
                 current_cell = ws.cell(
                     row=i,
                     column=j,
-                    value=is_new_text
+                    value="Yes" if value else "No"
                 )
 
-                new_col_font = Font(bold=True)
-
-                new_col_fill = PatternFill(
-                    start_color="bfff00",
-                    end_color="bfff00",
-                    fill_type="solid",
+                current_cell.alignment = Alignment(
+                    horizontal="center",
+                    vertical="top"
                 )
 
-                current_cell.font = new_col_font
-                current_cell.fill = new_col_fill
+                if value:
+
+                    current_cell.font = Font(bold=True)
+                    current_cell.fill = PatternFill(
+                        start_color="C6EFCE",
+                        end_color="C6EFCE",
+                        fill_type="solid",
+                    )
 
             elif key == "components":
 
@@ -446,3 +441,16 @@ def get_with_retry(url, params=None):
 
         response.raise_for_status()
         return response
+
+
+def get_response_json(response):
+    try:
+        return response.json()
+    except requests.exceptions.JSONDecodeError as exc:
+        raise RuntimeError(
+            "NHTSA API returned a response that was not valid JSON"
+        ) from exc
+
+
+if __name__ == "__main__":
+    get_recalls_api()

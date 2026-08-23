@@ -1,6 +1,8 @@
 nhtsaenv/
 __pycache__/
+*.py[cod]
+*recall_history.json
+recalls_database_api.json
 recalls_database.json
-*.xlsx
-tests/
-*.json
+*nhtsa_recall_report_*.xlsx
+scrape.py
