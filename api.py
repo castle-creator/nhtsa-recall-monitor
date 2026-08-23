@@ -6,7 +6,6 @@ import time
 from datetime import datetime, timedelta
 
 from openpyxl.styles import Font, PatternFill, Alignment
-from openpyxl.utils import get_column_letter
 
 
 API_URL = "https://api.nhtsa.gov/safetyIssues/byDate"
@@ -34,27 +33,19 @@ def get_recalls_api(start_date=None, end_date=None):
     
     date_range_str = f"{start_date_str}-{end_date_str}"
 
-    print("About the read the recall history")
     # Load the recall history, if there's one
     recall_history = read_recall_history()
 
-    print("Read the recall history")
-
     # Get the recalls for the specified date range from the server
-    all_requested_recalls, _ = request_recalls(start_date, end_date)
-
-    print("Got the requested recalls")
+    all_requested_recalls = request_recalls(start_date, end_date)
 
     # Normalize the recall data
     normalized_recalls = normalize_recall_data(all_requested_recalls)
-
-    print("Normalized the requested recalls")
 
     today = datetime.now().date().strftime("%Y-%m-%d")
     
     # Create the JSON history file if it doesn't exist
     if recall_history is None:
-        print("Recall history is None")
         recall_history = {}
 
         for recall in normalized_recalls:
@@ -66,28 +57,17 @@ def get_recalls_api(start_date=None, end_date=None):
 
     # If the JSON history exists...
     else:
-        print("I have a JSON history file")
-        campaign_number_history = list(recall_history.keys())
 
         # Check which of the newly obtained campaign numbers
         # already exist in history and update the normalized recall data
         for recall in normalized_recalls:
             campaign_number = recall["campaign_number"]
             recall["is_new"] = campaign_number not in recall_history
-            # recall["is_new"] = (
-            #     not recall["campaign_number"] in campaign_number_history
-            # )
 
             if recall["is_new"]:
                 recall_history[campaign_number] = {
                     "first_seen": today
-                }
-
-            # if recall["campaign_number"] not in campaign_number_history:
-            #     recall_history[recall["campaign_number"]] = {
-            #         "first_seen": datetime.now().date().strftime("%Y-%m-%d")
-            #     }
-   
+                }   
 
     write_xlsx(
         normalized_recalls,
@@ -98,25 +78,169 @@ def get_recalls_api(start_date=None, end_date=None):
         json.dump(recall_history, f, indent=4, ensure_ascii=False)
 
 
+def validate_date_range(start_date, end_date):
+
+    if not isinstance(start_date, (datetime | None)):
+        raise TypeError(
+            "start_date must be a datetime.datetime object or None"
+        )
+
+    if not isinstance(end_date, (datetime | None)):
+        raise TypeError(
+            "end_date must be a datetime.datetime object or None"
+        )
+
+    if (start_date is not None
+        and end_date is not None
+        and end_date < start_date):
+
+        raise ValueError(
+            "end_date cannot be earlier than start_date"
+        )
+
+
+def read_recall_history():
+    history_json_path = "recall_history.json"
+
+    try:
+        with open(history_json_path, "r", encoding="utf-8") as f:
+            recall_history = json.load(f)
+
+        return recall_history
+
+    except FileNotFoundError:
+        return None
+
+
+def request_recalls(start_date, end_date):
+
+    params = {
+        "offset": 0,
+        "max": 50,
+        "sort": "id",
+        "dateStart": start_date.strftime("%Y-%m-%d"),
+        "dateEnd": end_date.strftime("%Y-%m-%d"),
+        "issueType": "recall",
+        "typeCode": "v",
+    }
+
+    all_requested_recalls = []
+
+    response = get_with_retry(API_URL, params=params)
+
+    try:
+        data = response.json()
+
+    except requests.exceptions.JSONDecodeError as exc:
+        raise RuntimeError(
+            "NHTSA API returned a response that was not valid JSON"
+        ) from exc
+
+    try:
+        expected_total = data["meta"]["pagination"]["total"]
+
+    except (KeyError, IndexError, TypeError) as exc:
+        raise RuntimeError(
+            "NHTSA API response did not contain "
+            "the expected pagination data"
+        ) from exc
+
+    while True:
+        try:
+            recalls = data["results"][0]["recalls"]
+            all_requested_recalls.extend(recalls)
+
+            next_url = data["meta"]["pagination"]["nextUrl"]
+
+        except (KeyError, IndexError, TypeError) as exc:
+            raise RuntimeError(
+                "NHTSA API response did not contain "
+                "the expected pagination/recall data"
+            ) from exc
+
+
+        if next_url is None:
+            break
+
+        response = get_with_retry(next_url)
+        data = response.json()
+
+    # Validation for the total number of recalls
+    if expected_total != len(all_requested_recalls):
+        raise RuntimeError(
+            f"Something went wrong while receiving recalls. "
+            f"Expected {expected_total} "
+            f"but received {len(all_requested_recalls)}"
+        )
+
+    campaign_numbers = []
+
+    # Truthiness validation
+    for recall in all_requested_recalls:
+        campaign_number = recall.get("nhtsaCampaignNumber")
+
+        if not campaign_number:
+            raise RuntimeError(
+                "NHTSA returned a recall without a campaign number"
+            )
+
+        campaign_numbers.append(campaign_number)
+
+    # Duplicate validation
+    if len(campaign_numbers) != len(set(campaign_numbers)):
+        raise RuntimeError("NHTSA returned duplicate recalls")
+
+
+    with open("recalls_database_api.json", "w", encoding="utf-8") as f:
+        json.dump(
+            all_requested_recalls,
+            f,
+            indent=4,
+            ensure_ascii=False
+        )
+
+    return all_requested_recalls
+
+
+def normalize_recall_data(all_recalls):
+    normalized_recall_list = []
+
+    try:
+
+        for recall in all_recalls:
+            current_normalized_recall = {
+                "campaign_number": recall["nhtsaCampaignNumber"],
+                "report_date": recall["reportReceivedDate"][:10],
+                "manufacturer": recall["manufacturer"],
+                "affected_units": (
+                    recall["potentialNumberOfUnitsAffected"]
+                ),
+                "components": recall["components"],
+                "associated_products": recall["associatedProducts"],
+                "summary": recall["summary"],
+                "consequence": recall["consequence"],
+                "remedy": recall["correctiveAction"],
+                "documents": recall["associatedDocuments"],
+                "detail_url": (
+                    f"https://www.nhtsa.gov/?nhtsaId="
+                    f"{recall["nhtsaCampaignNumber"]}"
+                ),
+            }
+
+            normalized_recall_list.append(current_normalized_recall)
+
+    except KeyError as exc:
+        raise RuntimeError(
+            f"NHTSA recall data is missing expected field: {exc}"
+        ) from exc
+
+    return normalized_recall_list
+
+
 def write_xlsx(normalized_recalls, output_path):
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = "Recall data"
-
-    # headers = [
-    #     "Campaign number",
-    #     "Report date",
-    #     "Manufacturer",
-    #     "Affected units",
-    #     "Components",
-    #     "Associated products",
-    #     "Summary",
-    #     "Consequence",
-    #     "Remedy",
-    #     "Documents",
-    #     "Detail URL",
-    #     "Is new"
-    # ]
 
     # This list of tuples keeps the headers and dict keys
     # in corresponding order for the cell writing loop
@@ -136,8 +260,6 @@ def write_xlsx(normalized_recalls, output_path):
     ]
 
     ws.append([display_name for key, display_name in fields])
-
-    # ws.append(headers)
 
     #Iterate over the recalls
     for i, recall in enumerate(normalized_recalls, start=2):
@@ -270,79 +392,6 @@ def write_xlsx(normalized_recalls, output_path):
     wb.save(output_path)
 
 
-def request_recalls(start_date, end_date):
-
-    params = {
-        "offset": 0,
-        "max": 50,
-        "sort": "id",
-        "dateStart": start_date.strftime("%Y-%m-%d"),
-        "dateEnd": end_date.strftime("%Y-%m-%d"),
-        "issueType": "recall",
-        "typeCode": "v",
-    }
-
-    all_requested_recalls = []
-
-    response = get_with_retry(API_URL, params=params)
-    data = response.json()
-    expected_total = data["meta"]["pagination"]["total"]
-
-    # response = requests.get(
-    #     "https://api.nhtsa.gov/safetyIssues/byDate",
-    #     params=params,
-    #     timeout=30
-    # )
-
-    # response.raise_for_status()
-
-    while True:
-        recalls = data["results"][0]["recalls"]
-        all_requested_recalls.extend(recalls)
-
-        next_url = data["meta"]["pagination"]["nextUrl"]
-
-        if next_url is None:
-            break
-
-        response = get_with_retry(next_url)
-        data = response.json()
-
-        # response = requests.get(next_url, timeout=30)
-        # response.raise_for_status()
-
-    # Validation for the total number of recalls
-    if expected_total != len(all_requested_recalls):
-        raise RuntimeError(
-            f"Something went wrong while receiving recalls. "
-            f"Expected {expected_total} "
-            f"but received {len(all_requested_recalls)}"
-        )
-
-    campaign_numbers = []
-
-    # Truthiness validation
-    for recall in all_requested_recalls:
-        campaign_number = recall.get("nhtsaCampaignNumber")
-
-        if not campaign_number:
-            raise RuntimeError(
-                "NHTSA returned a recall without a campaign number"
-            )
-
-        campaign_numbers.append(campaign_number)
-
-    # Duplicate validation
-    if len(campaign_numbers) != len(set(campaign_numbers)):
-        raise RuntimeError("NHTSA returned duplicate recalls")
-
-
-    with open("recalls_database_api.json", "w", encoding="utf-8") as f:
-        json.dump(all_requested_recalls, f, indent=4, ensure_ascii=False)
-
-    return all_requested_recalls, expected_total
-
-
 def get_with_retry(url, params=None):
     delay = 1
 
@@ -372,74 +421,3 @@ def get_with_retry(url, params=None):
 
         response.raise_for_status()
         return response
-
-
-def read_recall_history():
-    history_json_path = "recall_history.json"
-
-    try:
-        with open(history_json_path, "r", encoding="utf-8") as f:
-            recall_history = json.load(f)
-        print("Recall history file read successfully")
-        return recall_history
-
-    except FileNotFoundError:
-        print(f"'{history_json_path}' not found. Will create a new one.")
-        return None
-
-def normalize_recall_data(all_recalls):
-    normalized_recall_list = []
-
-    try:
-
-        for recall in all_recalls:
-            current_normalized_recall = {
-                "campaign_number": recall["nhtsaCampaignNumber"],
-                "report_date": recall["reportReceivedDate"][:10],
-                "manufacturer": recall["manufacturer"],
-                "affected_units": recall["potentialNumberOfUnitsAffected"],
-                "components": recall["components"],
-                "associated_products": recall["associatedProducts"],
-                "summary": recall["summary"],
-                "consequence": recall["consequence"],
-                "remedy": recall["correctiveAction"],
-                "documents": recall["associatedDocuments"],
-                "detail_url": f"https://www.nhtsa.gov/?nhtsaId={recall["nhtsaCampaignNumber"]}",
-            }
-
-            normalized_recall_list.append(current_normalized_recall)
-
-    except KeyError as exc:
-        raise RuntimeError(
-            f"NHTSA recall data is missing expected field: {exc}"
-        ) from exc
-
-    
-        # print(
-        #     "NHTSA API response did not contain "
-        #     "the expected pagination/recall data"
-        # )
-
-    return normalized_recall_list
-
-
-def validate_date_range(start_date, end_date):
-
-    if not isinstance(start_date, (datetime, None)):
-        raise TypeError(
-            "start_date must be a datetime.datetime object or None"
-        )
-
-    if not isinstance(end_date, (datetime, None)):
-        raise TypeError(
-            "end_date must be a datetime.datetime object or None"
-        )
-
-    if end_date < start_date:
-        raise TypeError(
-            "end_date cannot be earlier than start_date"
-        )
-    
-
-def check_history(recall_history, requested_recalls):
-    pass
